@@ -1,0 +1,5 @@
+.DS_Store
+.fastf1-cache/
+public/data/session_intel.json
+*.pyc
+__pycache__/
