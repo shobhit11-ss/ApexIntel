@@ -7,7 +7,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=7" />
+    <script src="./src/theme.js?v=1"></script>
+    <link rel="stylesheet" href="./styles.css?v=14" />
   </head>
   <body>
     <div id="loader" class="loader" aria-live="polite">
@@ -23,10 +24,14 @@
     <main class="shell">
       <section class="command-bar" aria-label="Dashboard controls">
         <div>
-          <p class="eyebrow">ApexIntel</p>
-          <h1>F1 Intelligence Dashboard</h1>
+          <p class="eyebrow">Formula 1 / Intelligence</p>
+          <h1>APEX<span>INTEL</span><i aria-hidden="true"></i></h1>
         </div>
         <div class="controls">
+          <button id="themeToggle" class="icon-button theme-toggle" type="button" aria-label="Switch theme" aria-pressed="true" title="Switch theme">
+            <svg class="sun-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+            <svg class="moon-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6.25 6.25 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
+          </button>
           <label>
             <span>Season</span>
             <select id="seasonSelect" aria-label="Season"></select>
@@ -40,15 +45,15 @@
             </select>
           </label>
           <button id="refreshButton" class="icon-button" type="button" aria-label="Refresh data" title="Refresh data">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.4 6.4M3 12A9 9 0 0 1 18.4 5.6"/><path d="M21 5v6h-6M3 19v-6h6"/></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
           </button>
         </div>
       </section>
 
       <section class="race-strip" aria-label="Race carousel">
         <div class="strip-head">
-          <span>Race Carousel</span>
-          <strong id="raceCount">-- rounds</strong>
+          <span>Race calendar</span>
+          <div class="race-navigation"><strong id="raceCount">-- events</strong><button id="previousRaces" class="icon-button quiet" aria-label="Previous races" title="Previous races"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button><button id="nextRaces" class="icon-button quiet" aria-label="Next races" title="Next races"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button></div>
         </div>
         <div id="raceCarousel" class="race-carousel"></div>
       </section>
@@ -89,15 +94,9 @@
       <section class="snapshot-grid">
         <article class="snapshot-hero">
           <div class="hero-copy">
-            <p class="eyebrow">Snapshot View</p>
+            <p class="eyebrow">Season overview</p>
             <h2 id="snapshotTitle">Current Championship Pulse</h2>
             <p id="snapshotSummary">A live-attempt landing view for championship standings, race context, and the next intelligence drilldown.</p>
-          </div>
-          <div class="track-visual" aria-hidden="true">
-            <span></span>
-            <span></span>
-            <span></span>
-            <i></i>
           </div>
           <div class="hero-metrics">
             <div><span>Drivers Leader</span><strong id="driversLeader">--</strong></div>
@@ -106,26 +105,25 @@
           </div>
         </article>
 
-        <article class="signal-panel">
-          <div class="panel-title">
-            <span>Strategic Signals</span>
-            <button id="openRaceIntel" class="text-button" type="button">Open race intel</button>
-          </div>
+        <details class="signal-panel">
+          <summary>Source notes &amp; session context</summary>
+          <button id="openRaceIntel" class="text-button" type="button">Open race analysis</button>
           <div class="signal-list" id="signalList"></div>
-        </article>
+        </details>
       </section>
 
       <section class="feature-rail" aria-label="Available intelligence modules">
-        <button class="feature-card" data-open-intel="pace" type="button"><span>Pace</span><strong>Lap trend and race rhythm</strong></button>
-        <button class="feature-card" data-open-intel="sector" type="button"><span>Sector</span><strong>Track fingerprint by driver</strong></button>
-        <button class="feature-card" data-open-intel="stints" type="button"><span>Stint</span><strong>Tyre phase and degradation</strong></button>
-        <button class="feature-card" data-open-intel="drivers" type="button"><span>Driver Intel</span><strong>Searchable performance table</strong></button>
+        <span class="module-label">Race analysis</span>
+        <button class="feature-card" data-open-intel="pace" type="button">Lap pace</button>
+        <button class="feature-card" data-open-intel="sector" type="button">Sectors</button>
+        <button class="feature-card" data-open-intel="stints" type="button">Tyre stints</button>
+        <button class="feature-card" data-open-intel="drivers" type="button">Driver intelligence</button>
       </section>
 
       <section id="intelDrawer" class="intel-drawer" hidden>
         <div class="drawer-head">
           <div>
-            <p class="eyebrow">Deep Intelligence</p>
+            <p class="eyebrow">Session workspace</p>
             <h2 id="drawerTitle">Race Intelligence</h2>
           </div>
           <button id="closeDrawer" class="icon-button quiet" type="button" aria-label="Close intelligence panel" title="Close">
@@ -133,17 +131,23 @@
           </button>
         </div>
 
-        <div class="hero-grid">
+        <div class="comparison-controls">
+          <div class="panel-title"><span>Compare drivers</span><div><button id="selectAllDrivers" class="text-button" type="button">Select all</button> <button id="clearDrivers" class="text-button" type="button">Clear</button></div></div>
+          <fieldset id="driverFilters" aria-label="Drivers to compare"></fieldset>
+          <p id="chartEmpty" role="status"></p>
+        </div>
+        <div class="hero-grid analysis-grid">
           <article class="leader-card">
             <div class="card-header">
-              <span>Race Control Readout</span>
+              <span>Lap pace</span>
               <strong id="trackTemp">--</strong>
             </div>
             <div class="leader-row">
-              <div><p>Projected leader</p><h2 id="leaderName">--</h2></div>
-              <div class="delta-pill" id="leaderDelta">--</div>
+              <div><p>Fastest recorded lap</p><h2 id="leaderName">--</h2></div>
+              <div class="delta-summary"><span>Next best lap</span><strong class="delta-pill" id="leaderDelta">--</strong></div>
             </div>
-            <canvas id="paceCanvas" height="260" aria-label="Pace trend chart"></canvas>
+            <p class="chart-note">All recorded timed laps · seconds / lap</p>
+            <canvas id="paceCanvas" height="260" aria-label="All recorded lap times in seconds"></canvas>
           </article>
 
           <article class="chart-panel">
@@ -154,15 +158,17 @@
                 <button data-chart="stints" type="button">Stints</button>
               </div>
             </div>
-            <canvas id="detailCanvas" height="320" aria-label="Detail chart"></canvas>
+            <canvas id="detailCanvas" height="320" aria-label="Sector times"></canvas>
+            <div id="sectorTable" class="table-wrap"></div>
+            <div id="stintTimeline" hidden></div>
           </article>
         </div>
 
         <section class="metrics-grid">
           <article class="metric"><span>Fastest Lap</span><strong id="fastestLap">--</strong><p id="fastestLapDriver">--</p></article>
-          <article class="metric"><span>Best Sector Bias</span><strong id="sectorBias">--</strong><p>Sector profile from lap timing</p></article>
-          <article class="metric"><span>Average Degradation</span><strong id="degradation">--</strong><p>Late-stint pace drift</p></article>
-          <article class="metric"><span>API Coverage</span><strong id="coverage">--</strong><p>OpenF1, Jolpica, local FastF1 cache</p></article>
+          <article class="metric"><span>Complete sector laps</span><strong id="sectorBias">--</strong><p>All three sector times recorded</p></article>
+          <article class="metric"><span>Tyre Degradation</span><strong id="degradation">--</strong><p>Not estimated from raw lap times</p></article>
+          <article class="metric"><span>Timing coverage</span><strong id="coverage">--</strong><p>Timed drivers / session entries</p></article>
         </section>
 
         <article class="table-panel">
@@ -172,24 +178,28 @@
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Driver</th><th>Team</th><th>Best</th><th>Avg</th><th>Gap</th><th>Tyre Plan</th></tr></thead>
+              <thead><tr><th>Driver</th><th>Team</th><th>Best</th><th>All-lap mean</th><th>Best-lap delta</th><th>Recorded compounds</th></tr></thead>
               <tbody id="driverTable"></tbody>
             </table>
           </div>
         </article>
+        <section class="lap-records">
+          <h3>Recorded laps</h3>
+          <div class="table-wrap lap-scroll"><table><thead><tr><th>Driver</th><th>Lap</th><th>Time</th><th>S1</th><th>S2</th><th>S3</th><th>Compound</th><th>Stint</th></tr></thead><tbody id="lapTable"></tbody></table></div>
+        </section>
+        <p id="dataHealth" class="chart-note" role="status"></p>
       </section>
 
       <section class="api-panel">
         <div>
           <p class="eyebrow">Open-source data architecture</p>
-          <h2>OpenF1 and Jolpica now, FastF1 depth next.</h2>
+          <h2>APEXINTEL</h2>
         </div>
         <p>
-          The landing snapshot uses public F1 calendar, session, lap, and championship data. Drop a FastF1 export into
-          <code>public/data/session_intel.json</code> to blend richer local telemetry into the drilldown panel.
+          Timing: OpenF1. Championship standings: Jolpica. Provider updates may lag official results.
         </p>
       </section>
     </main>
-    <script type="module" src="./src/app.js?v=7"></script>
+    <script type="module" src="./src/app.js?v=14"></script>
   </body>
 </html>

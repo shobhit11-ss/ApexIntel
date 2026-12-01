@@ -1,3 +1,4 @@
+import { normalizeStints, attachStints, selectedRows, renderTimeline } from './stints.mjs';
 const OPENF1 = "https://api.openf1.org/v1";
 const JOLPICA = "https://api.jolpi.ca/ergast/f1";
 
@@ -6,9 +7,11 @@ const state = {
   raceIndex: 0,
   sessionName: "Race",
   chartMode: "sector",
-  apiMode: "sample",
-  calendarMode: "sample",
-  standingsMode: "sample",
+  apiMode: "unavailable",
+  calendarMode: "unavailable",
+  standingsMode: "unavailable",
+  standingsMeta: {},
+  fetchedAt: null,
   drawerOpen: false,
   activeDriverCode: null,
   meetings: [],
@@ -18,49 +21,14 @@ const state = {
   driverStandings: [],
   constructorStandings: [],
   fastf1: null,
+  stints: [],
+  selectedDrivers: null,
+  requestId: 0,
+  snapshotId: 0,
+  stintStatus: '',
 };
 
-const sample = {
-  meetings: [
-    { meeting_key: 1234, meeting_name: "British Grand Prix", country_name: "Great Britain", circuit_short_name: "Silverstone", date_start: "2024-07-07T14:00:00Z" },
-    { meeting_key: 1235, meeting_name: "Italian Grand Prix", country_name: "Italy", circuit_short_name: "Monza", date_start: "2024-09-01T13:00:00Z" },
-    { meeting_key: 1236, meeting_name: "Singapore Grand Prix", country_name: "Singapore", circuit_short_name: "Marina Bay", date_start: "2024-09-22T12:00:00Z" },
-    { meeting_key: 1237, meeting_name: "United States Grand Prix", country_name: "United States", circuit_short_name: "Austin", date_start: "2024-10-20T19:00:00Z" },
-  ],
-  sessions: [{ session_key: 9001, session_name: "Race", date_start: "2024-07-07T14:00:00Z" }],
-  drivers: [
-    driver(1, "VER", "Max Verstappen", "Red Bull Racing", "3671c6"),
-    driver(4, "NOR", "Lando Norris", "McLaren", "ff8000"),
-    driver(16, "LEC", "Charles Leclerc", "Ferrari", "e80020"),
-    driver(44, "HAM", "Lewis Hamilton", "Mercedes", "27f4d2"),
-    driver(81, "PIA", "Oscar Piastri", "McLaren", "ff8000"),
-    driver(55, "SAI", "Carlos Sainz", "Ferrari", "e80020"),
-    driver(63, "RUS", "George Russell", "Mercedes", "27f4d2"),
-    driver(14, "ALO", "Fernando Alonso", "Aston Martin", "229971"),
-  ],
-  driverStandings: [
-    { position: 1, code: "VER", name: "Max Verstappen", constructor: "Red Bull Racing", points: 437, wins: 9 },
-    { position: 2, code: "NOR", name: "Lando Norris", constructor: "McLaren", points: 374, wins: 4 },
-    { position: 3, code: "LEC", name: "Charles Leclerc", constructor: "Ferrari", points: 356, wins: 3 },
-    { position: 4, code: "PIA", name: "Oscar Piastri", constructor: "McLaren", points: 292, wins: 2 },
-    { position: 5, code: "SAI", name: "Carlos Sainz", constructor: "Ferrari", points: 290, wins: 2 },
-    { position: 6, code: "RUS", name: "George Russell", constructor: "Mercedes", points: 245, wins: 2 },
-    { position: 7, code: "HAM", name: "Lewis Hamilton", constructor: "Mercedes", points: 223, wins: 2 },
-    { position: 8, code: "PER", name: "Sergio Perez", constructor: "Red Bull Racing", points: 152, wins: 0 },
-  ],
-  constructorStandings: [
-    { position: 1, name: "McLaren", points: 666, wins: 6 },
-    { position: 2, name: "Ferrari", points: 652, wins: 5 },
-    { position: 3, name: "Red Bull Racing", points: 589, wins: 9 },
-    { position: 4, name: "Mercedes", points: 468, wins: 4 },
-    { position: 5, name: "Aston Martin", points: 94, wins: 0 },
-    { position: 6, name: "Alpine F1 Team", points: 65, wins: 0 },
-    { position: 7, name: "Haas F1 Team", points: 58, wins: 0 },
-    { position: 8, name: "RB F1 Team", points: 46, wins: 0 },
-  ],
-};
 
-sample.laps = buildSampleLaps(sample.drivers);
 
 const els = {
   loader: byId("loader"),
@@ -105,38 +73,52 @@ async function init() {
   const started = Date.now();
   populateSeasons();
   bindEvents();
-  await Promise.all([loadMeetings(), loadStandings()]);
-  await loadDashboard();
-  render();
+  await refreshSnapshot();
   window.setTimeout(() => hideLoader(), Math.max(0, 2800 - (Date.now() - started)));
 }
 
 function bindEvents() {
+  document.addEventListener('error', event => {
+    if (event.target.matches?.('.driver-portrait')) event.target.hidden = true;
+  }, true);
+  byId('previousRaces').addEventListener('click', () => els.raceCarousel.scrollBy({left:-440, behavior:'smooth'}));
+  byId('nextRaces').addEventListener('click', () => els.raceCarousel.scrollBy({left:440, behavior:'smooth'}));
+  byId('driverFilters').addEventListener('change', event => {
+    if (!event.target.matches('input[type=checkbox]')) return;
+    els.driverSearch.value = '';
+    if (state.selectedDrivers === null) state.selectedDrivers = new Set(state.drivers.map(d => d.code));
+    if (event.target.checked) state.selectedDrivers.add(event.target.value);
+    else state.selectedDrivers.delete(event.target.value);
+    renderCharts(); renderDriverIntelTable();
+  });
+  byId('selectAllDrivers').addEventListener('click', () => {
+    els.driverSearch.value = '';
+    state.selectedDrivers = null; renderFilters(); renderCharts(); renderDriverIntelTable();
+  });
+  byId('clearDrivers').addEventListener('click', () => {
+    state.selectedDrivers = new Set(); renderFilters(); renderCharts(); renderDriverIntelTable();
+  });
   els.seasonSelect.addEventListener("change", async () => {
     state.season = Number(els.seasonSelect.value);
     state.raceIndex = 0;
+    state.meetings = [];
     showLoadingState("Loading season snapshot...");
-    await Promise.all([loadMeetings(), loadStandings()]);
-    await loadDashboard();
-    render();
+    await refreshSnapshot();
   });
 
   els.sessionSelect.addEventListener("change", async () => {
     state.sessionName = els.sessionSelect.value;
-    await loadDashboard();
-    render();
+    if (await loadDashboard()) render();
   });
 
   els.refreshButton.addEventListener("click", async () => {
     showLoadingState("Refreshing open data...");
-    await Promise.all([loadMeetings(), loadStandings()]);
-    await loadDashboard();
-    render();
+    await refreshSnapshot();
   });
 
   els.openRaceIntel.addEventListener("click", () => openIntel("race"));
   els.closeDrawer.addEventListener("click", closeIntel);
-  els.driverSearch.addEventListener("input", renderDriverIntelTable);
+  els.driverSearch.addEventListener("input", () => { renderDriverIntelTable(); renderCharts(); });
 
   document.querySelectorAll("[data-chart]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -150,92 +132,178 @@ function bindEvents() {
     button.addEventListener("click", () => openIntel(button.dataset.openIntel));
   });
 
-  window.addEventListener("resize", renderCharts);
+  window.addEventListener("resize", () => { renderCharts(); centerSelectedRace(); });
+  window.addEventListener('apex-theme-change', () => { renderFilters(); renderCharts(); });
+}
+
+async function refreshSnapshot() {
+  const id = ++state.snapshotId;
+  ++state.requestId;
+  state.drivers = []; state.laps = []; state.stints = [];
+  state.apiMode = 'unavailable';
+  state.fetchedAt = null;
+  await Promise.all([loadMeetings(id), loadStandings(id)]);
+  if (id !== state.snapshotId) return;
+  await loadDashboard();
+  if (id === state.snapshotId) render();
 }
 
 function populateSeasons() {
   const current = new Date().getFullYear();
-  const seasons = Array.from({ length: 7 }, (_, index) => current - index);
+  const seasons = Array.from({ length: Math.max(1, current - 2022) }, (_, index) => current - index);
   els.seasonSelect.innerHTML = seasons.map((season) => `<option value="${season}">${season}</option>`).join("");
   els.seasonSelect.value = String(state.season);
 }
 
-async function loadMeetings() {
+function renderFilters() {
+  const container = byId('driverFilters');
+  container.replaceChildren();
+  for (const driver of state.drivers) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox'; input.value = driver.code;
+    input.checked = state.selectedDrivers === null || state.selectedDrivers.has(driver.code);
+    const style = driverLineStyle(driver);
+    label.title = `${driver.name} · ${driver.team} · ${style.name} line`;
+    label.style.setProperty('--team-color', `#${driver.color}`);
+    const swatch = document.createElement('span');
+    swatch.className = 'driver-line-swatch';
+    swatch.style.borderTopColor = style.color;
+    swatch.style.borderTopStyle = style.name;
+    swatch.setAttribute('aria-hidden', 'true');
+    label.append(input, swatch, document.createTextNode(driver.code));
+    container.append(label);
+  }
+}
+
+function driverLineStyle(driver) {
+  // Use the full session roster so filtering never changes a driver's identity.
+  const teammates = state.drivers.filter(d => d.team === driver.team)
+    .sort((a, b) => Number(a.driver_number) - Number(b.driver_number));
+  const index = Math.max(0, teammates.findIndex(d => d.driver_number === driver.driver_number));
+  const base = /^[0-9a-f]{6}$/i.test(driver.color) ? driver.color : '888888';
+  const dark = document.documentElement?.dataset.theme === 'dark';
+  const mix = index === 0 ? 0 : Math.min(0.65, 0.38 + (index - 1) * 0.12);
+  const target = dark ? 255 : 0;
+  const color = '#' + [0, 2, 4].map(offset => {
+    const channel = parseInt(base.slice(offset, offset + 2), 16);
+    return Math.round(channel + (target - channel) * mix).toString(16).padStart(2, '0');
+  }).join('');
+  const patterns = [{name:'solid',dash:[]},{name:'dashed',dash:[9,5]},{name:'dotted',dash:[2,5]}];
+  return {color, ...patterns[index % patterns.length]};
+}
+
+async function loadMeetings(snapshotId = state.snapshotId) {
+  const season = state.season;
+  const previous = state.meetings[state.raceIndex]?.meeting_key;
   try {
-    const meetings = await getJson(`${OPENF1}/meetings?year=${state.season}`);
+    const meetings = await getJson(`${OPENF1}/meetings?year=${season}`);
+    if (state.season !== season || snapshotId !== state.snapshotId) return;
+    if (!Array.isArray(meetings)) throw new Error('Invalid calendar');
     state.meetings = meetings
-      .filter((meeting) => meeting.meeting_name && !meeting.meeting_name.includes("Testing"))
+      .filter((meeting) => meeting.meeting_name && !/testing/i.test(meeting.meeting_name) && !meeting.is_cancelled && Number(meeting.year) === season)
       .sort((a, b) => new Date(a.date_start || 0) - new Date(b.date_start || 0));
     state.calendarMode = "live";
   } catch {
-    state.meetings = sample.meetings;
-    state.calendarMode = "sample";
+    if (state.season !== season || snapshotId !== state.snapshotId) return;
+    state.meetings = [];
+    state.calendarMode = "unavailable";
   }
 
   if (!state.meetings.length) {
-    state.meetings = sample.meetings;
-    state.calendarMode = "sample";
+    state.calendarMode = "unavailable";
   }
 
-  state.raceIndex = Math.min(state.raceIndex, state.meetings.length - 1);
+  const retained = state.meetings.findIndex(m => m.meeting_key === previous);
+  const latest = state.meetings.findLastIndex(m => new Date(m.date_start) <= new Date());
+  state.raceIndex = retained >= 0 ? retained : Math.max(0, latest);
 }
 
-async function loadStandings() {
+async function loadStandings(snapshotId = state.snapshotId) {
+  const season = state.season;
+  state.driverStandings = []; state.constructorStandings = [];
+  state.standingsMeta = {};
+  state.standingsMode = 'unavailable';
   try {
     const [driverPayload, constructorPayload] = await Promise.all([
       getJson(`${JOLPICA}/${state.season}/driverStandings.json`),
       getJson(`${JOLPICA}/${state.season}/constructorStandings.json`),
     ]);
+    if (state.season !== season || snapshotId !== state.snapshotId) return;
+    const d = driverPayload?.MRData?.StandingsTable?.StandingsLists?.[0];
+    const c = constructorPayload?.MRData?.StandingsTable?.StandingsLists?.[0];
+    if (Number(d?.season) !== season || Number(c?.season) !== season || d?.round !== c?.round) throw new Error('Standings identity mismatch');
     state.driverStandings = parseDriverStandings(driverPayload);
     state.constructorStandings = parseConstructorStandings(constructorPayload);
+    if (!state.driverStandings.length || !state.constructorStandings.length || [...state.driverStandings, ...state.constructorStandings].some(r => !Number.isFinite(r.points) || r.points < 0)) throw new Error('Incomplete standings');
+    state.standingsMeta = { round: d.round, fetchedAt: new Date().toISOString() };
     state.standingsMode = "live";
   } catch {
-    state.driverStandings = sample.driverStandings;
-    state.constructorStandings = sample.constructorStandings;
-    state.standingsMode = "sample";
+    if (state.season !== season || snapshotId !== state.snapshotId) return;
+    state.driverStandings = [];
+    state.constructorStandings = [];
+    state.standingsMode = "unavailable";
   }
-
-  if (!state.driverStandings.length) state.driverStandings = sample.driverStandings;
-  if (!state.constructorStandings.length) state.constructorStandings = sample.constructorStandings;
 }
 
 async function loadDashboard() {
+  const requestId = ++state.requestId;
   const meeting = currentMeeting();
+  state.drivers = []; state.laps = []; state.stints = [];
+  state.fetchedAt = null;
+  state.selectedDrivers = null;
+  state.activeDriverCode = null;
+  els.driverSearch.value = '';
+  state.stintStatus = 'Loading session data…';
+  state.apiMode = 'unavailable';
+  renderDriverIntelTable();
+  renderFilters(); renderCharts();
   showLoadingState(`Loading ${meeting.meeting_name} ${state.sessionName.toLowerCase()} intelligence...`);
 
   const live = await fetchLiveSession(meeting);
-  const fastf1 = await fetchFastF1Cache();
-
-  state.sessions = live.sessions.length ? live.sessions : sample.sessions;
-  state.drivers = live.drivers.length ? live.drivers : sample.drivers;
-  state.laps = live.laps.length ? live.laps : sample.laps;
-  state.fastf1 = fastf1;
-
-  if (fastf1?.drivers?.length) mergeFastF1(fastf1);
+  if (requestId !== state.requestId) return false;
+  state.sessions = live.sessions;
+  state.drivers = live.drivers;
+  state.laps = attachStints(live.laps, live.stints);
+  state.stints = live.stints;
+  state.stintStatus = live.status;
+  state.apiMode = live.laps.length ? 'live' : 'unavailable';
+  state.fetchedAt = new Date().toISOString();
+  state.fastf1 = null;
+  renderFilters();
+  return true;
 }
 
 async function fetchLiveSession(meeting) {
-  const output = { sessions: [], drivers: [], laps: [] };
+  const output = { sessions: [], drivers: [], laps: [], stints: [], status: 'Session unavailable or not yet run.' };
+  if (!meeting.meeting_key) return output;
   try {
     const sessions = await getJson(`${OPENF1}/sessions?meeting_key=${meeting.meeting_key}&session_name=${encodeURIComponent(state.sessionName)}`);
-    output.sessions = sessions;
-    const sessionKey = sessions[0]?.session_key;
+    output.sessions = sessions.filter(s => s.meeting_key === meeting.meeting_key && s.session_name === state.sessionName && !s.is_cancelled);
+    const sessionKey = output.sessions[0]?.session_key;
     if (!sessionKey) return output;
 
-    const [drivers, laps] = await Promise.all([
+    const [driverResult, lapResult, stintResult] = await Promise.allSettled([
       getJson(`${OPENF1}/drivers?session_key=${sessionKey}`),
       getJson(`${OPENF1}/laps?session_key=${sessionKey}`),
+      getJson(`${OPENF1}/stints?session_key=${sessionKey}`),
     ]);
+    const drivers = driverResult.status === 'fulfilled' ? driverResult.value : [];
+    const laps = lapResult.status === 'fulfilled' ? lapResult.value : [];
+    output.stints = normalizeStints(stintResult.status === 'fulfilled' ? stintResult.value : [], sessionKey);
+    output.status = stintResult.status === 'rejected' ? 'Stint request failed. Refresh to retry.' : output.stints.length ? `OpenF1 · Session ${sessionKey} · Recorded stint boundaries` : 'No completed stint records available.';
+    if (driverResult.status === 'rejected') output.status += ' Driver metadata request failed.';
+    if (lapResult.status === 'rejected') output.status += ' Lap timing request failed.';
 
-    output.drivers = drivers.map((item) => driver(
+    output.drivers = drivers.map((item) => ({...driver(
       item.driver_number,
       item.name_acronym,
       properName(item.full_name),
       item.team_name,
       item.team_colour || "f23d3d",
-    ));
+    ), portrait: item.headshot_url}));
     output.laps = laps
-      .filter((lap) => lap.lap_duration && lap.driver_number)
+      .filter((lap) => lap.session_key === sessionKey && Number.isFinite(lap.lap_duration) && lap.lap_duration > 0 && Number.isInteger(lap.lap_number) && lap.driver_number)
       .map((lap) => ({
         driver_number: lap.driver_number,
         lap_number: lap.lap_number,
@@ -243,31 +311,15 @@ async function fetchLiveSession(meeting) {
         duration_sector_1: lap.duration_sector_1,
         duration_sector_2: lap.duration_sector_2,
         duration_sector_3: lap.duration_sector_3,
-        compound: lap.compound || inferCompound(lap.lap_number),
+        is_pit_out_lap: lap.is_pit_out_lap,
+        compound: null,
       }));
-    state.apiMode = "live";
   } catch {
-    state.apiMode = "sample";
+    output.status = 'Session request failed. Refresh to retry.';
   }
   return output;
 }
 
-async function fetchFastF1Cache() {
-  try {
-    return await getJson("./public/data/session_intel.json", 1200);
-  } catch {
-    return null;
-  }
-}
-
-function mergeFastF1(payload) {
-  const byNumber = new Map(state.drivers.map((item) => [String(item.driver_number), item]));
-  payload.drivers.forEach((item) => {
-    const existing = byNumber.get(String(item.driver_number));
-    if (existing) Object.assign(existing, item);
-  });
-  if (payload.laps?.length) state.laps = payload.laps;
-}
 
 function render() {
   const intel = buildIntel();
@@ -281,24 +333,23 @@ function render() {
 }
 
 function renderRaceCarousel() {
-  els.raceCount.textContent = `${state.meetings.length} rounds`;
+  els.raceCount.textContent = state.meetings.length ? `${state.meetings.length} events` : 'Calendar unavailable';
   els.raceCarousel.innerHTML = state.meetings.map((meeting, index) => {
     const date = meeting.date_start ? new Date(meeting.date_start).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "TBA";
-    const progress = state.meetings.length > 1 ? Math.round((index / (state.meetings.length - 1)) * 100) : 0;
     return `
       <button class="race-card ${index === state.raceIndex ? "active" : ""}" type="button" data-race-index="${index}">
-        <span>Round ${index + 1} · ${date}</span>
+        <span>${index === state.raceIndex ? 'Selected' : 'Weekend'} · ${date}</span>
         <strong>${meeting.meeting_name}</strong>
         <p>${meeting.circuit_short_name || meeting.country_name || "Grand Prix"}</p>
-        <i style="--race-progress:${progress}%"></i>
       </button>
     `;
   }).join("");
+  centerSelectedRace();
 
   els.raceCarousel.querySelectorAll("[data-race-index]").forEach((button) => {
     button.addEventListener("click", async () => {
       state.raceIndex = Number(button.dataset.raceIndex);
-      await loadDashboard();
+      if (!await loadDashboard()) return;
       render();
       openIntel("race");
     });
@@ -312,32 +363,42 @@ function renderSnapshot(intel) {
   els.driversLeader.textContent = driverLeader ? driverLeader.code || driverLeader.name : "--";
   els.constructorsLeader.textContent = constructorLeader?.name || "--";
   els.selectedRace.textContent = meeting.circuit_short_name || meeting.country_name || "--";
-  els.snapshotTitle.textContent = `${state.season} Championship Pulse`;
-  els.snapshotSummary.textContent = `${meeting.meeting_name} is selected. ${intel.rows.length} drivers have timing coverage for the ${state.sessionName.toLowerCase()} drilldown.`;
+  els.snapshotTitle.textContent = `${state.season} Championship`;
+  els.snapshotSummary.textContent = `${meeting.meeting_name} / ${state.sessionName} / ${intel.rows.length} timed drivers`;
+}
+
+function centerSelectedRace() {
+  const active = els.raceCarousel.querySelector('.active');
+  if (active) els.raceCarousel.scrollLeft = Math.max(0, active.offsetLeft - (els.raceCarousel.clientWidth - active.offsetWidth) / 2);
 }
 
 function renderStandings() {
-  els.driverStandingsMeta.textContent = state.standingsMode === "live" ? `${state.season}` : "Fallback";
-  els.constructorStandingsMeta.textContent = state.standingsMode === "live" ? `${state.season}` : "Fallback";
-  els.driverStandings.innerHTML = state.driverStandings.slice(0, 12).map((row) => `
+  const label = state.standingsMode === 'live' ? `${state.season} · R${state.standingsMeta.round}` : 'Unavailable';
+  els.driverStandingsMeta.textContent = label;
+  els.constructorStandingsMeta.textContent = label;
+  els.driverStandings.innerHTML = state.driverStandings.map((row) => `
     <tr class="clickable-row" data-driver-code="${row.code}">
       <td><span class="pos-badge">${row.position}</span></td>
-      <td><div class="driver-cell"><span class="driver-color" style="background:#${colorForCode(row.code)}"></span><div>${row.code}<br><span class="muted">${row.name}</span></div></div></td>
+      <td><div class="driver-cell"><span class="driver-color" style="background:#${colorForCode(row.code)}"></span>${portraitForCode(row.code)}<div><strong>${row.code}</strong><span class="driver-name">${row.name}</span></div></div></td>
       <td>${row.constructor}</td>
-      <td><strong class="points">${row.points}</strong></td>
+      <td class="points-cell"><strong class="points">${row.points}</strong></td>
     </tr>
   `).join("");
 
-  els.constructorStandings.innerHTML = state.constructorStandings.slice(0, 12).map((row) => `
+  els.constructorStandings.innerHTML = state.constructorStandings.map((row) => `
     <tr>
       <td><span class="pos-badge">${row.position}</span></td>
-      <td>${row.name}</td>
+      <td><div class="constructor-name">${row.name}</div><div class="points-track" style="--constructor-color:#${colorForConstructor(row.name)}"><i style="width:${state.constructorStandings[0]?.points ? row.points / state.constructorStandings[0].points * 100 : 0}%"></i></div></td>
       <td>${row.wins}</td>
-      <td><strong class="points">${row.points}</strong></td>
+      <td class="points-cell"><strong class="points">${row.points}</strong></td>
     </tr>
   `).join("");
 
   els.driverStandings.querySelectorAll("[data-driver-code]").forEach((row) => {
+    row.tabIndex = 0;
+    row.setAttribute('role', 'button');
+    row.setAttribute('aria-label', `Analyze ${row.dataset.driverCode}`);
+    row.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openIntel('driver', row.dataset.driverCode); } });
     row.addEventListener("click", () => openIntel("driver", row.dataset.driverCode));
   });
 }
@@ -352,8 +413,8 @@ function renderSignals(intel) {
       color: "var(--green)",
     },
     {
-      title: constructor ? `${constructor.name} controls the constructors' fight` : `${intel.tyreTrend.compound} stint looks strongest`,
-      body: constructor ? `${constructor.points} points and ${constructor.wins} wins in the selected season data.` : `${intel.tyreTrend.count} representative laps suggest the lowest mean race pace.`,
+      title: constructor ? `${constructor.name} leads the constructors` : 'Standings unavailable',
+      body: constructor ? `${constructor.points} points and ${constructor.wins} wins in the selected season data.` : 'No championship points available from the source.',
       color: "var(--amber)",
     },
     {
@@ -362,8 +423,8 @@ function renderSignals(intel) {
       color: "var(--cyan)",
     },
     {
-      title: state.fastf1 ? "FastF1 cache detected" : "FastF1 adapter ready",
-      body: state.fastf1 ? "Local telemetry export is blended into the dashboard." : "Run the adapter after installing FastF1 to add richer lap and telemetry features.",
+      title: 'Championship source check',
+      body: state.standingsMeta.fetchedAt ? `Jolpica round ${state.standingsMeta.round}. Retrieved ${new Date(state.standingsMeta.fetchedAt).toLocaleString()}. Provider updates may lag results.` : 'Jolpica unavailable. No sample points substituted.',
       color: "var(--red)",
     },
   ];
@@ -381,26 +442,28 @@ function renderMeta(intel) {
   const source = state.fastf1
     ? "OpenF1 + FastF1 cache"
     : state.apiMode === "live"
-      ? "Live open APIs"
+      ? "Recorded API data"
       : state.calendarMode === "live" || state.standingsMode === "live"
-        ? "Open data + demo timing"
-        : "Sample fallback";
+        ? "Timing unavailable"
+        : "Data unavailable";
   els.sourceBadge.textContent = source;
+  els.sourceBadge.dataset.status = state.apiMode === 'live' ? 'ready' : 'unavailable';
   els.sessionMeta.textContent = `${meeting.meeting_name} · ${meeting.circuit_short_name || meeting.country_name} · ${state.sessionName}`;
-  els.trackTemp.textContent = state.apiMode === "live" ? "OpenF1 live timing" : "Demo timing";
+  els.trackTemp.textContent = state.apiMode === "live" ? `OpenF1 · ${state.laps.length} timed laps` : "Timing unavailable";
+  byId('dataHealth').textContent = `${state.stintStatus} ${state.fetchedAt ? `Checked ${new Date(state.fetchedAt).toLocaleString()}.` : ''}`;
   els.leaderName.textContent = intel.rows[0]?.code || "--";
   els.leaderDelta.textContent = intel.rows[1] ? `+${formatGap(intel.rows[1].best - intel.rows[0].best)}` : "--";
   els.fastestLap.textContent = formatLap(intel.fastest?.best);
   els.fastestLapDriver.textContent = intel.fastest ? `${intel.fastest.name} · ${intel.fastest.team}` : "--";
-  els.sectorBias.textContent = intel.sectorBias;
-  els.degradation.textContent = `${intel.degradation.toFixed(2)}s`;
-  els.coverage.textContent = `${state.drivers.length} drivers`;
+  els.sectorBias.textContent = String(state.laps.filter(l => [l.duration_sector_1, l.duration_sector_2, l.duration_sector_3].every(v => Number.isFinite(v) && v > 0)).length);
+  els.degradation.textContent = '--';
+  els.coverage.textContent = `${intel.rows.length}/${state.drivers.length} drivers`;
 }
 
 function renderDriverIntelTable() {
   const intel = buildIntel();
   const query = els.driverSearch.value.trim().toLowerCase();
-  const rows = intel.rows.filter((row) => `${row.name} ${row.team} ${row.code}`.toLowerCase().includes(query));
+  const rows = selectedRows(intel.rows, state.selectedDrivers).filter((row) => `${row.name} ${row.team} ${row.code}`.toLowerCase().includes(query));
   els.driverTable.innerHTML = rows.map((row) => `
     <tr class="clickable-row" data-driver-code="${row.code}">
       <td><div class="driver-cell"><span class="driver-color" style="background:#${row.color}"></span><div>${row.code}<br><span class="muted">${row.name}</span></div></div></td>
@@ -411,6 +474,10 @@ function renderDriverIntelTable() {
       <td>${row.compounds.join(" · ") || "Unknown"}</td>
     </tr>
   `).join("");
+  if (!rows.length) els.driverTable.innerHTML = '<tr><td colspan="6">No timing matches this selection.</td></tr>';
+  byId('lapTable').innerHTML = rows.flatMap(row => row.laps.map(lap => ({...lap, code: row.code})))
+    .sort((a,b) => a.lap_number - b.lap_number || a.code.localeCompare(b.code))
+    .map(lap => `<tr><td>${lap.code}</td><td>${lap.lap_number}</td><td>${formatLap(lap.lap_duration)}</td><td>${formatLap(lap.duration_sector_1)}</td><td>${formatLap(lap.duration_sector_2)}</td><td>${formatLap(lap.duration_sector_3)}</td><td>${lap.compound || '--'}</td><td>${lap.stint_number ?? '--'}</td></tr>`).join('') || '<tr><td colspan="8">No recorded laps for this selection.</td></tr>';
 
   els.driverTable.querySelectorAll("[data-driver-code]").forEach((row) => {
     row.addEventListener("click", () => openIntel("driver", row.dataset.driverCode));
@@ -421,15 +488,20 @@ function openIntel(mode, driverCode = null) {
   state.drawerOpen = true;
   const hasTiming = driverCode ? buildIntel().rows.some((row) => row.code === driverCode) : false;
   state.activeDriverCode = hasTiming ? driverCode : null;
+  state.selectedDrivers = driverCode ? new Set([driverCode]) : null;
+  renderFilters();
   if (mode === "sector") state.chartMode = "sector";
   if (mode === "stints") state.chartMode = "stints";
   document.querySelectorAll("[data-chart]").forEach((item) => item.classList.toggle("active", item.dataset.chart === state.chartMode));
   els.intelDrawer.hidden = false;
+  document.querySelectorAll('[data-open-intel]').forEach(button => {
+    const selected = button.dataset.openIntel === mode;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-expanded', String(selected));
+  });
   const subject = driverCode ? `${driverCode} Driver Intelligence` : `${currentMeeting().meeting_name} Intelligence`;
   els.drawerTitle.textContent = mode === "drivers" ? "Driver Intelligence" : subject;
-  if (driverCode && hasTiming) els.driverSearch.value = driverCode;
-  if (driverCode && !hasTiming) els.driverSearch.value = "";
-  if (!driverCode) els.driverSearch.value = "";
+  els.driverSearch.value = '';
   renderDriverIntelTable();
   renderCharts();
   els.intelDrawer.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -439,32 +511,44 @@ function closeIntel() {
   state.drawerOpen = false;
   state.activeDriverCode = null;
   els.intelDrawer.hidden = true;
+  document.querySelectorAll('[data-open-intel]').forEach(button => {
+    button.classList.remove('active');
+    button.setAttribute('aria-expanded', 'false');
+  });
 }
 
 function renderCharts() {
   if (!els.paceCanvas || els.intelDrawer.hidden) return;
   const intel = buildIntel();
+  const query = els.driverSearch.value.trim().toLowerCase();
+  const matches = row => `${row.name} ${row.team} ${row.code}`.toLowerCase().includes(query);
+  intel.rows = selectedRows(intel.rows, state.selectedDrivers).filter(matches);
+  byId('stintTimeline').hidden = state.chartMode !== 'stints';
+  els.detailCanvas.hidden = true;
+  byId('sectorTable').hidden = state.chartMode !== 'sector';
+  byId('chartEmpty').textContent = intel.rows.length ? '' : 'No lap timing for the selected drivers in this session.';
   drawPaceChart(els.paceCanvas, intel);
-  if (state.chartMode === "sector") drawSectorChart(els.detailCanvas, intel);
-  else drawStintChart(els.detailCanvas, intel);
+  if (state.chartMode === "sector") {
+    const best = [0,1,2].map(i => Math.min(...intel.rows.map(r => r.sectors[i]).filter(Number.isFinite)));
+    byId('sectorTable').innerHTML = '<table><thead><tr><th>Driver</th><th>S1 mean</th><th>S2 mean</th><th>S3 mean</th></tr></thead><tbody>' + intel.rows.map(row => `<tr><td>${row.code}</td>${row.sectors.map((s,i) => `<td class="${s === best[i] ? 'sector-best' : ''}">${Number.isFinite(s) ? `${s.toFixed(3)}s` : '--'}</td>`).join('')}</tr>`).join('') + '</tbody></table>';
+  } else renderTimeline(byId('stintTimeline'), state.drivers.filter(matches), state.stints, state.selectedDrivers, state.stintStatus);
 }
 
 function buildIntel() {
   const driverMap = new Map(state.drivers.map((item) => [Number(item.driver_number), item]));
   const grouped = groupBy(state.laps, (lap) => Number(lap.driver_number));
   const rows = Array.from(grouped.entries()).map(([number, laps]) => {
-    const valid = laps.filter((lap) => Number.isFinite(lap.lap_duration));
+    const valid = laps.filter((lap) => Number.isFinite(lap.lap_duration) && lap.lap_duration > 0);
     const info = driverMap.get(number) ?? driver(number, String(number), `Driver ${number}`, "Unknown", "f23d3d");
     const sorted = valid.map((lap) => lap.lap_duration).sort((a, b) => a - b);
     const best = Math.min(...sorted);
-    const quick = valid.filter((lap) => lap.lap_duration <= best + 7.5);
-    const representative = sorted.slice(0, Math.max(1, Math.ceil(sorted.length * 0.65)));
+    const quick = valid.filter(lap => [lap.duration_sector_1, lap.duration_sector_2, lap.duration_sector_3].every(v => Number.isFinite(v) && v > 0));
     return {
       ...info,
       laps: valid,
-      quickLaps: quick.length > 2 ? quick : valid,
+      quickLaps: valid,
       best,
-      average: mean(representative),
+      average: mean(sorted),
       compounds: Array.from(new Set(valid.map((lap) => lap.compound).filter(Boolean))),
       sectors: [
         mean(quick.map((lap) => lap.duration_sector_1).filter(Boolean)),
@@ -478,20 +562,17 @@ function buildIntel() {
   const leaderBest = rows[0]?.best ?? 0;
   rows.forEach((row) => row.gap = row.best - leaderBest);
   const fastest = rows[0] ?? null;
-  const tyreTrend = bestCompound(state.laps);
-  const sectorBias = strongestSector(rows);
-  const degradation = mean(rows.map((row) => stintDegradation(row.laps)).filter(Number.isFinite));
-  return { rows, fastest, tyreTrend, sectorBias, degradation: Number.isFinite(degradation) ? degradation : 0 };
+  return { rows, fastest };
 }
 
 function drawPaceChart(canvas, intel) {
   const ctx = setupCanvas(canvas);
   const { width, height } = canvas.getBoundingClientRect();
   clear(ctx, width, height);
-  let rows = intel.rows.slice(0, 6);
+  let rows = intel.rows;
   if (state.activeDriverCode) {
     const active = intel.rows.find((row) => row.code === state.activeDriverCode);
-    if (active) rows = [active, ...rows.filter((row) => row.code !== active.code).slice(0, 4)];
+    if (active) rows = [active, ...rows.filter((row) => row.code !== active.code)];
   }
   const laps = rows.flatMap((row) => row.quickLaps);
   if (!laps.length) return;
@@ -500,68 +581,34 @@ function drawPaceChart(canvas, intel) {
   const min = Math.min(...values);
   const max = Math.max(...values);
   drawGrid(ctx, width, height);
+  const dark = document.documentElement?.dataset.theme === 'dark';
+  ctx.fillStyle = dark ? '#a4b5bf' : '#69717c';
+  ctx.fillText(`${max.toFixed(1)}s`, 2, 18);
+  ctx.fillText(`${min.toFixed(1)}s`, 2, height - 28);
+  ctx.fillText('Lap 1', 34, height - 10);
+  ctx.fillText(`Lap ${maxLap}`, width - 65, height - 10);
   rows.forEach((row) => {
     const quickLaps = [...row.quickLaps].sort((a, b) => a.lap_number - b.lap_number);
     ctx.beginPath();
     quickLaps.forEach((lap, index) => {
-      const x = scale(lap.lap_number, 1, maxLap, 34, width - 18);
+      const x = scale(lap.lap_number, 1, maxLap, 58, width - 18);
       const y = scale(lap.lap_duration, min, max, height - 28, 18);
-      if (index === 0) ctx.moveTo(x, y);
+      if (index === 0 || lap.lap_number !== quickLaps[index - 1].lap_number + 1) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
-    ctx.strokeStyle = `#${row.color}`;
+    const style = driverLineStyle(row);
+    ctx.strokeStyle = style.color;
+    ctx.setLineDash(style.dash);
+    ctx.shadowBlur = dark ? 5 : 0;
+    ctx.shadowColor = ctx.strokeStyle;
     ctx.lineWidth = row.code === state.activeDriverCode ? 4 : 2.5;
     ctx.stroke();
-    const finalLap = quickLaps.at(-1);
-    ctx.fillStyle = `#${row.color}`;
-    ctx.fillText(row.code, width - 44, scale(finalLap.lap_duration, min, max, height - 28, 18));
+    ctx.setLineDash([]);
+    ctx.shadowBlur = 0;
   });
 }
 
-function drawSectorChart(canvas, intel) {
-  const ctx = setupCanvas(canvas);
-  const { width, height } = canvas.getBoundingClientRect();
-  clear(ctx, width, height);
-  drawGrid(ctx, width, height);
-  let rows = intel.rows.slice(0, 8);
-  if (state.activeDriverCode) rows = rows.filter((row) => row.code === state.activeDriverCode).concat(rows.filter((row) => row.code !== state.activeDriverCode).slice(0, 5));
-  const values = rows.flatMap((row) => row.sectors).filter(Number.isFinite);
-  if (!values.length) return;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const barWidth = Math.max(8, (width - 80) / (rows.length * 4));
-  rows.forEach((row, rowIndex) => {
-    row.sectors.forEach((sector, sectorIndex) => {
-      const x = 54 + rowIndex * barWidth * 4 + sectorIndex * barWidth;
-      const barHeight = scale(sector, min, max, height * 0.18, height * 0.72);
-      ctx.fillStyle = ["#58d7ff", "#ffbd4a", `#${row.color}`][sectorIndex];
-      ctx.fillRect(x, height - 34 - barHeight, barWidth - 2, barHeight);
-    });
-    ctx.fillStyle = "#a5adb8";
-    ctx.fillText(row.code, 51 + rowIndex * barWidth * 4, height - 12);
-  });
-}
 
-function drawStintChart(canvas, intel) {
-  const ctx = setupCanvas(canvas);
-  const { width, height } = canvas.getBoundingClientRect();
-  clear(ctx, width, height);
-  let rows = intel.rows.slice(0, 10);
-  if (state.activeDriverCode) rows = rows.filter((row) => row.code === state.activeDriverCode).concat(rows.filter((row) => row.code !== state.activeDriverCode).slice(0, 7));
-  const maxLap = Math.max(...state.laps.map((lap) => lap.lap_number));
-  const rowHeight = (height - 44) / rows.length;
-  const compoundColor = { SOFT: "#f23d3d", MEDIUM: "#ffbd4a", HARD: "#f4f1ea", INTERMEDIATE: "#2fd37b", WET: "#58d7ff" };
-  rows.forEach((row, index) => {
-    const y = 20 + index * rowHeight;
-    ctx.fillStyle = "#a5adb8";
-    ctx.fillText(row.code, 12, y + rowHeight * 0.62);
-    row.laps.forEach((lap) => {
-      const x = scale(lap.lap_number, 1, maxLap, 58, width - 20);
-      ctx.fillStyle = compoundColor[lap.compound] || `#${row.color}`;
-      ctx.fillRect(x, y + 6, Math.max(2, (width - 82) / maxLap - 1), rowHeight - 10);
-    });
-  });
-}
 
 function parseDriverStandings(payload) {
   const list = payload?.MRData?.StandingsTable?.StandingsLists?.[0]?.DriverStandings || [];
@@ -585,15 +632,27 @@ function parseConstructorStandings(payload) {
   }));
 }
 
-async function getJson(url, timeoutMs = 5200) {
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok) throw new Error(`Request failed: ${url}`);
-    return await response.json();
-  } finally {
-    window.clearTimeout(timeout);
+async function getJson(url, timeoutMs = 12000) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+    let retryDelay = 1000;
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) {
+        const error = new Error(`HTTP ${response.status}`);
+        error.retryable = response.status === 429 || response.status >= 500;
+        const retryAfter = Number(response.headers.get('Retry-After'));
+        if (Number.isFinite(retryAfter)) retryDelay = Math.min(10000, Math.max(1000, retryAfter * 1000));
+        throw error;
+      }
+      return await response.json();
+    } catch (error) {
+      if (attempt || error.retryable === false || error instanceof SyntaxError) throw error;
+    } finally {
+      window.clearTimeout(timeout);
+    }
+    await new Promise(resolve => window.setTimeout(resolve, retryDelay));
   }
 }
 
@@ -614,12 +673,12 @@ function clear(ctx, width, height) {
 }
 
 function drawGrid(ctx, width, height) {
-  ctx.strokeStyle = "rgba(255,255,255,0.08)";
+  ctx.strokeStyle = document.documentElement?.dataset.theme === 'dark' ? 'rgba(96,240,224,0.12)' : 'rgba(32,35,41,0.10)';
   ctx.lineWidth = 1;
   for (let index = 0; index < 5; index += 1) {
     const y = 18 + index * ((height - 46) / 4);
     ctx.beginPath();
-    ctx.moveTo(32, y);
+    ctx.moveTo(58, y);
     ctx.lineTo(width - 12, y);
     ctx.stroke();
   }
@@ -635,7 +694,7 @@ function showLoadingState(message) {
 }
 
 function currentMeeting() {
-  return state.meetings[state.raceIndex] ?? sample.meetings[0];
+  return state.meetings[state.raceIndex] ?? { meeting_name: 'No event available', circuit_short_name: '--' };
 }
 
 function byId(id) {
@@ -646,28 +705,6 @@ function driver(driver_number, code, name, team, color) {
   return { driver_number, code, name, team, color: String(color).replace("#", "") };
 }
 
-function buildSampleLaps(drivers) {
-  const compounds = ["MEDIUM", "MEDIUM", "HARD", "HARD", "SOFT"];
-  return drivers.flatMap((item, driverIndex) => {
-    const base = 84.4 + driverIndex * 0.38;
-    return Array.from({ length: 34 }, (_, index) => {
-      const lap = index + 1;
-      const stint = lap < 13 ? 0 : lap < 26 ? 2 : 4;
-      const noise = Math.sin(lap * (0.42 + driverIndex * 0.03)) * 0.45;
-      const degradation = (lap % 13) * (0.035 + driverIndex * 0.002);
-      const duration = base + noise + degradation + (driverIndex % 3) * 0.11;
-      return {
-        driver_number: item.driver_number,
-        lap_number: lap,
-        lap_duration: Number(duration.toFixed(3)),
-        duration_sector_1: Number((duration * 0.315 + Math.sin(lap) * 0.08).toFixed(3)),
-        duration_sector_2: Number((duration * 0.371 + Math.cos(lap * 0.7) * 0.12).toFixed(3)),
-        duration_sector_3: Number((duration * 0.314 + Math.sin(lap * 0.4) * 0.07).toFixed(3)),
-        compound: compounds[stint],
-      };
-    });
-  });
-}
 
 function groupBy(items, getter) {
   return items.reduce((map, item) => {
@@ -689,8 +726,9 @@ function scale(value, min, max, outMin, outMax) {
 
 function formatLap(seconds) {
   if (!Number.isFinite(seconds)) return "--";
-  const minutes = Math.floor(seconds / 60);
-  const rest = (seconds - minutes * 60).toFixed(3).padStart(6, "0");
+  const milliseconds = Math.round(seconds * 1000);
+  const minutes = Math.floor(milliseconds / 60000);
+  const rest = ((milliseconds % 60000) / 1000).toFixed(3).padStart(6, "0");
   return `${minutes}:${rest}`;
 }
 
@@ -703,36 +741,23 @@ function properName(value) {
   return String(value || "").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-function inferCompound(lap) {
-  if (lap < 14) return "MEDIUM";
-  if (lap < 32) return "HARD";
-  return "SOFT";
-}
 
-function bestCompound(laps) {
-  const grouped = groupBy(laps.filter((lap) => lap.compound), (lap) => lap.compound);
-  const ranked = Array.from(grouped.entries()).map(([compound, compoundLaps]) => ({
-    compound,
-    count: compoundLaps.length,
-    average: mean(compoundLaps.map((lap) => lap.lap_duration)),
-  })).sort((a, b) => a.average - b.average);
-  return ranked[0] ?? { compound: "Unknown", count: 0 };
-}
-
-function strongestSector(rows) {
-  const sectorMeans = [0, 1, 2].map((index) => mean(rows.map((row) => row.sectors[index]).filter(Number.isFinite)));
-  const bestIndex = sectorMeans.indexOf(Math.min(...sectorMeans));
-  return `S${bestIndex + 1}`;
-}
-
-function stintDegradation(laps) {
-  const sorted = [...laps].sort((a, b) => a.lap_number - b.lap_number);
-  const third = Math.max(3, Math.floor(sorted.length / 3));
-  const early = mean(sorted.slice(0, third).map((lap) => lap.lap_duration));
-  const late = mean(sorted.slice(-third).map((lap) => lap.lap_duration));
-  return late - early;
-}
 
 function colorForCode(code) {
   return state.drivers.find((item) => item.code === code)?.color || "f23d3d";
+}
+
+function colorForConstructor(name) {
+  const teamKey = value => {
+    const key = String(value).toLowerCase().replace(/formula\s*1|f1|team|racing/g, '').replace(/[^a-z0-9]/g, '');
+    return key === 'rb' || key === 'bulls' ? 'racingbulls' : key;
+  };
+  const match = state.drivers.find(driver => teamKey(driver.team) === teamKey(name));
+  return match && /^[0-9a-f]{6}$/i.test(match.color) ? match.color : '82949d';
+}
+
+function portraitForCode(code) {
+  const url = state.drivers.find(d => d.code === code)?.portrait;
+  if (!url || !/^https:\/\/[a-z0-9./_%?=&-]+$/i.test(url)) return '';
+  return `<img class="driver-portrait" src="${url}" alt="" loading="lazy" referrerpolicy="no-referrer">`;
 }
